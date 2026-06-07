@@ -79,8 +79,14 @@ impl<const N: usize> DecodedEvent<N> {
             // SCREEN TOUCH EVENT
             #[cfg(any(target_os = "stax", target_os = "flex", target_os = "apex_p"))]
             Events::ScreenTouchEvent => unsafe {
+                // Decode the finger packet before handing it to NBGL. Layout (see
+                // lib_ux_nbgl/ux.c): [3] = state (SEPROXYHAL_TAG_FINGER_EVENT_TOUCH = 0x01
+                // for pressed, 0x02 for released), [4..5] = x (big-endian), [6..7] = y.
+                let state = seph_buffer[3];
+                let x = ((seph_buffer[4] as u16) << 8) | seph_buffer[5] as u16;
+                let y = ((seph_buffer[6] as u16) << 8) | seph_buffer[7] as u16;
                 ux_process_finger_event(seph_buffer.as_ptr() as *mut u8); // the cast to mutable can be removed on more recent SDKs
-                return DecodedEventType::Touch;
+                return DecodedEventType::Touch { x, y, state };
             },
 
             // TICKER EVENT
@@ -228,7 +234,15 @@ pub enum DecodedEventType {
     #[cfg(any(target_os = "nanosplus", target_os = "nanox"))]
     Button(ButtonEvent),
     #[cfg(any(target_os = "stax", target_os = "flex", target_os = "apex_p"))]
-    Touch,
+    Touch {
+        /// Horizontal position of the touch, in pixels.
+        x: u16,
+        /// Vertical position of the touch, in pixels.
+        y: u16,
+        /// Raw finger state: `0x01` (`SEPROXYHAL_TAG_FINGER_EVENT_TOUCH`) for pressed,
+        /// `0x02` (`SEPROXYHAL_TAG_FINGER_EVENT_RELEASE`) for released.
+        state: u8,
+    },
     Ticker,
     // Events for which no additional handling is required after decoding it
     Ignored,
