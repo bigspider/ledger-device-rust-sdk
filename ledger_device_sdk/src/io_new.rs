@@ -4,7 +4,7 @@ use core::mem::MaybeUninit;
 use crate::seph::PacketTypes;
 
 mod event;
-pub use event::{DecodedEvent, DecodedEventType};
+pub use event::{raw_input_events, set_raw_input_events, DecodedEvent, DecodedEventType};
 
 mod bolos;
 pub(crate) mod callbacks;

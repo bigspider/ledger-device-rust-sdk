@@ -16,6 +16,30 @@ use crate::seph::ItcUxEvent;
 
 use ledger_secure_sdk_sys::*;
 
+use core::sync::atomic::{AtomicBool, Ordering};
+
+// When set, decoded touch / button events are returned *raw* (coordinates, button state)
+// without being dispatched into NBGL (`ux_process_finger_event` / `ux_process_button_event`).
+//
+// A host that draws its own UI with the low-level primitives and keeps no NBGL screen active
+// — e.g. the Vanadium VM while a V-App is running — must enable this: dispatching an input
+// event into a non-existent NBGL screen dereferences a null screen and crashes. The host that
+// still uses NBGL for some of its own screens (the VM's V-App registration prompt) leaves it
+// disabled there, so those screens keep working. Default is disabled to preserve NBGL behavior.
+static RAW_INPUT_EVENTS: AtomicBool = AtomicBool::new(false);
+
+/// Enables/disables *raw* delivery of input events (see [`raw_input_events`]). Hosts that draw
+/// with the low-level primitives and keep no NBGL screen active enable this while their custom
+/// UI is on screen, and disable it again before showing an NBGL screen of their own.
+pub fn set_raw_input_events(enabled: bool) {
+    RAW_INPUT_EVENTS.store(enabled, Ordering::Relaxed);
+}
+
+/// Whether input events are currently delivered raw (NBGL dispatch skipped).
+pub fn raw_input_events() -> bool {
+    RAW_INPUT_EVENTS.load(Ordering::Relaxed)
+}
+
 // TODO: we might not need to split DecodedEvent from DecodedEventType. Simplify.
 pub struct DecodedEvent<const N: usize> {
     event_type: DecodedEventType,
@@ -65,9 +89,15 @@ impl<const N: usize> DecodedEvent<N> {
             // BUTTON PUSH EVENT
             #[cfg(any(target_os = "nanosplus", target_os = "nanox"))]
             Events::ButtonPushEvent => {
+                // Dispatch into NBGL only when the host is using NBGL screens; under
+                // `raw_input_events()` (the Vanadium VM while a V-App draws its own UI) NBGL
+                // has no active screen, so dispatching would crash — the raw button decoded
+                // below via `get_button_event` is all that is needed.
                 #[cfg(feature = "nano_nbgl")]
-                unsafe {
-                    ux_process_button_event(seph_buffer.as_ptr() as *mut u8); // the cast to mutable can be removed on more recent SDKs
+                if !raw_input_events() {
+                    unsafe {
+                        ux_process_button_event(seph_buffer.as_ptr() as *mut u8); // the cast to mutable can be removed on more recent SDKs
+                    }
                 }
                 let button_info = seph_buffer[3] >> 1;
                 if let Some(btn_evt) = get_button_event(&mut comm.buttons, button_info) {
@@ -79,13 +109,20 @@ impl<const N: usize> DecodedEvent<N> {
             // SCREEN TOUCH EVENT
             #[cfg(any(target_os = "stax", target_os = "flex", target_os = "apex_p"))]
             Events::ScreenTouchEvent => unsafe {
-                // Decode the finger packet before handing it to NBGL. Layout (see
-                // lib_ux_nbgl/ux.c): [3] = state (SEPROXYHAL_TAG_FINGER_EVENT_TOUCH = 0x01
-                // for pressed, 0x02 for released), [4..5] = x (big-endian), [6..7] = y.
+                // Decode the finger packet directly. Layout (see lib_ux_nbgl/ux.c): [3] =
+                // state (SEPROXYHAL_TAG_FINGER_EVENT_TOUCH = 0x01 for pressed, 0x02 for
+                // released), [4..5] = x (big-endian), [6..7] = y.
                 let state = seph_buffer[3];
                 let x = ((seph_buffer[4] as u16) << 8) | seph_buffer[5] as u16;
                 let y = ((seph_buffer[6] as u16) << 8) | seph_buffer[7] as u16;
-                ux_process_finger_event(seph_buffer.as_ptr() as *mut u8); // the cast to mutable can be removed on more recent SDKs
+                // Dispatch into NBGL only when the host is using NBGL screens; under
+                // `raw_input_events()` (the Vanadium VM while a V-App draws its own UI) NBGL
+                // has no active screen, so `ux_process_finger_event` would dereference a null
+                // screen and crash (the app exits on the first tap). The raw (x, y, state)
+                // decoded above are all the VM needs, so we return them without NBGL.
+                if !raw_input_events() {
+                    ux_process_finger_event(seph_buffer.as_ptr() as *mut u8); // the cast to mutable can be removed on more recent SDKs
+                }
                 return DecodedEventType::Touch { x, y, state };
             },
 
